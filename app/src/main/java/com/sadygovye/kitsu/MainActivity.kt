@@ -1,6 +1,9 @@
 package com.sadygovye.kitsu
 
 import android.os.Bundle
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalFocusManager
+import com.sadygovye.kitsu.domain.Anime
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -51,9 +54,9 @@ private fun KitsuApp(model: CatalogViewModel = viewModel()) {
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     Scaffold(bottomBar = {
-        if (Tab.values().any { it.name == route }) {
+        if (Tab.entries.any { it.name == route }) {
             NavigationBar {
-                Tab.values().forEach { tab ->
+                Tab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = route == tab.name,
                         icon = { Text(tab.symbol, fontSize = 22.sp) },
@@ -71,18 +74,21 @@ private fun KitsuApp(model: CatalogViewModel = viewModel()) {
         }
     }) { padding ->
         NavHost(nav, startDestination = Tab.Catalog.name, modifier = Modifier.padding(padding)) {
-            Tab.values().forEach { tab ->
+            Tab.entries.forEach { tab ->
                 composable(tab.name) {
-                    val list = if (tab == Tab.Catalog) model.titles
-                    else model.titles.filter { it.id in model.favorites }
-                    Catalog(tab.title, list) { nav.navigate("anime/$it") }
+                    val open: (Int) -> Unit = { nav.navigate("anime/$it") }
+                    if (tab == Tab.Catalog) {
+                        SearchScreen(model, open)
+                    } else {
+                        Catalog(tab.title, model.favorites.values.toList(), open)
+                    }
                 }
             }
             composable("anime/{id}", arguments = listOf(navArgument("id") { type = NavType.IntType })) {
                 val anime = model.find(it.arguments?.getInt("id"))
                 if (anime != null) {
                     Details(anime, anime.id in model.favorites,
-                        onToggle = { model.toggleFavorite(anime.id) },
+                        onToggle = { model.toggleFavorite(anime) },
                         onBack = { nav.popBackStack() })
                 } else {
                     TextButton(onClick = { nav.popBackStack() }) { Text("Не найдено · Назад") }
@@ -114,7 +120,7 @@ private fun Catalog(title: String, list: List<Anime>, onOpen: (Int) -> Unit) {
                         Text("${anime.year}  ·  ${anime.episodeCount} эп.",
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("${anime.averageRating}%", color = MaterialTheme.colorScheme.primary)
+                    Text("${anime.averageRating}", color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -141,16 +147,16 @@ private fun Details(anime: Anime, saved: Boolean, onToggle: () -> Unit, onBack: 
             Column(Modifier.weight(1f).padding(start = 16.dp)) {
                 Text(anime.canonicalTitle, style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold)
-                Text("TV  /  ${anime.year}", color = MaterialTheme.colorScheme.primary)
+                Text("${anime.format}  /  ${anime.year}", color = MaterialTheme.colorScheme.primary)
             }
         }
         Card {
             Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                Stat("Рейтинг", "${anime.averageRating}%")
+                Stat("Рейтинг", "${anime.averageRating}")
                 Stat("Эпизоды", anime.episodeCount.toString())
             }
         }
-        Text("О сериале", style = MaterialTheme.typography.titleLarge)
+        Text("Описание", style = MaterialTheme.typography.titleLarge)
         Text(anime.synopsis, lineHeight = 25.sp)
         Button(onClick = onToggle, modifier = Modifier.fillMaxWidth()) {
             Text(if (saved) "Убрать из избранного" else "В избранное")
@@ -163,5 +169,46 @@ private fun Stat(label: String, value: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, style = MaterialTheme.typography.headlineSmall)
         Text(label, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun SearchScreen(model: CatalogViewModel, onOpen: (Int) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                label = { Text("Название аниме") }
+            )
+            Button(onClick = {
+                focus.clearFocus()
+                model.load(query)
+            }) { Text("Найти") }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            when (val state = model.state) {
+                CatalogState.Loading -> CircularProgressIndicator()
+                is CatalogState.Error -> Column(
+                    Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Text(state.message)
+                    Button(onClick = { model.load() }) { Text("Повторить") }
+                }
+                is CatalogState.Ready -> if (state.titles.isEmpty()) {
+                    Text("По вашему запросу ничего не найдено")
+                } else {
+                    Catalog("Каталог", state.titles, onOpen)
+                }
+            }
+        }
     }
 }
