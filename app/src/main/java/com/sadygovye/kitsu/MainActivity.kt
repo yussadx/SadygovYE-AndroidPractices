@@ -2,7 +2,7 @@ package com.sadygovye.kitsu
 
 import android.os.Bundle
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.platform.LocalFocusManager
+import com.sadygovye.kitsu.domain.Filters
 import com.sadygovye.kitsu.domain.Anime
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
                 surface = Color(0xFF1E1E2B),
                 secondaryContainer = Color(0xFF593929),
                 onSecondaryContainer = Color.White
-            )) { KitsuApp() }
+            )) { KitsuApp(viewModel(factory = Dependencies.factory(applicationContext))) }
         }
     }
 }
@@ -49,11 +49,18 @@ private enum class Tab(val title: String, val symbol: String) {
 }
 
 @Composable
-private fun KitsuApp(model: CatalogViewModel = viewModel()) {
+private fun KitsuApp(model: CatalogViewModel) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
-    Scaffold(bottomBar = {
+    val messages = remember { SnackbarHostState() }
+    LaunchedEffect(model.message) {
+        model.message?.let {
+            messages.showSnackbar(it)
+            model.clearMessage(it)
+        }
+    }
+    Scaffold(snackbarHost = { SnackbarHost(messages) }, bottomBar = {
         if (Tab.entries.any { it.name == route }) {
             NavigationBar {
                 Tab.entries.forEach { tab ->
@@ -74,19 +81,34 @@ private fun KitsuApp(model: CatalogViewModel = viewModel()) {
         }
     }) { padding ->
         NavHost(nav, startDestination = Tab.Catalog.name, modifier = Modifier.padding(padding)) {
+            composable("filters") {
+                if (model.filtersReady) {
+                    FilterScreen(model.cache, { nav.popBackStack() }) { filters ->
+                        model.applyFilters(filters)
+                        nav.popBackStack()
+                    }
+                }
+            }
             Tab.entries.forEach { tab ->
                 composable(tab.name) {
                     val open: (Int) -> Unit = { nav.navigate("anime/$it") }
                     if (tab == Tab.Catalog) {
-                        SearchScreen(model, open)
+                        SearchScreen(model, open) { nav.navigate("filters") }
                     } else {
-                        Catalog(tab.title, model.favorites.values.toList(), open)
+                        when {
+                            model.favoritesError -> Text("Не удалось открыть избранное")
+                            !model.favoritesReady -> CircularProgressIndicator()
+                            else -> Catalog(tab.title, model.favorites.values.toList(), open)
+                        }
                     }
                 }
             }
             composable("anime/{id}", arguments = listOf(navArgument("id") { type = NavType.IntType })) {
                 val anime = model.find(it.arguments?.getInt("id"))
-                if (anime != null) {
+                if (anime == null && ((!model.favoritesReady && !model.favoritesError) ||
+                        model.state is CatalogState.Loading)) {
+                    CircularProgressIndicator()
+                } else if (anime != null) {
                     Details(anime, anime.id in model.favorites,
                         onToggle = { model.toggleFavorite(anime) },
                         onBack = { nav.popBackStack() })
@@ -173,25 +195,20 @@ private fun Stat(label: String, value: String) {
 }
 
 @Composable
-private fun SearchScreen(model: CatalogViewModel, onOpen: (Int) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val focus = LocalFocusManager.current
+private fun SearchScreen(model: CatalogViewModel, onOpen: (Int) -> Unit, onFilters: () -> Unit) {
+    val filters = model.cache.applied
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                label = { Text("Название аниме") }
-            )
-            Button(onClick = {
-                focus.clearFocus()
-                model.load(query)
-            }) { Text("Найти") }
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            val summary = listOf(filters.title, filters.format, filters.year)
+                .filter { it.isNotBlank() }.joinToString(" · ")
+            Text(summary.ifBlank { "Все аниме" }, Modifier.weight(1f), maxLines = 2)
+            BadgedBox(badge = { if (model.cache.hasBadge) Badge() }) {
+                OutlinedButton(onClick = onFilters, enabled = model.filtersReady && !model.saving) {
+                    Text("Фильтры")
+                }
+            }
         }
+        if (model.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             when (val state = model.state) {
                 CatalogState.Loading -> CircularProgressIndicator()
@@ -209,6 +226,58 @@ private fun SearchScreen(model: CatalogViewModel, onOpen: (Int) -> Unit) {
                     Catalog("Каталог", state.titles, onOpen)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FilterScreen(cache: FilterCache, onBack: () -> Unit, onApply: (Filters) -> Unit) {
+    var title by rememberSaveable { mutableStateOf(cache.applied.title) }
+    var format by rememberSaveable { mutableStateOf(cache.applied.format) }
+    var year by rememberSaveable { mutableStateOf(cache.applied.year) }
+    val valid = year.isEmpty() || (year.length == 4 && (year.toIntOrNull() ?: 0) in 1900..2100)
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        TextButton(onClick = onBack) { Text("←  Назад") }
+        Text("Фильтры", style = MaterialTheme.typography.headlineLarge)
+        OutlinedTextField(
+            value = title, onValueChange = { title = it },
+            label = { Text("Название аниме") },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Text("Формат", style = MaterialTheme.typography.titleMedium)
+        val options = listOf("" to "Все", "TV" to "Сериал", "movie" to "Фильм", "OVA" to "OVA")
+        options.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                pair.forEach { (value, label) ->
+                    FilterChip(
+                        selected = format == value,
+                        onClick = { format = value },
+                        label = { Text(label) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+        OutlinedTextField(
+            value = year,
+            onValueChange = { year = it.filter(Char::isDigit).take(4) },
+            label = { Text("Год выпуска") },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+            ),
+            singleLine = true, isError = !valid, modifier = Modifier.fillMaxWidth()
+        )
+        if (!valid) Text("Введите год от 1900 до 2100", color = MaterialTheme.colorScheme.error)
+        Button(
+            onClick = { onApply(Filters(title.trim(), format, year)) },
+            enabled = valid, modifier = Modifier.fillMaxWidth()
+        ) { Text("Применить") }
+        TextButton(onClick = { onApply(Filters()) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Сбросить")
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.sadygovye.kitsu.data
 
 import com.sadygovye.kitsu.domain.Anime
+import com.sadygovye.kitsu.domain.Filters
 import com.sadygovye.kitsu.domain.AnimeRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,7 +13,11 @@ import java.io.IOException
 
 interface KitsuApi {
     @GET("anime")
-    suspend fun anime(@Query("filter[text]") query: String?): AnimeResponse
+    suspend fun anime(
+        @Query("filter[text]") title: String?,
+        @Query("filter[subtype]") format: String?,
+        @Query("filter[seasonYear]") year: String?
+    ): AnimeResponse
 }
 
 data class AnimeResponse(val data: List<Resource>?)
@@ -48,8 +53,12 @@ class KitsuRepository : AnimeRepository {
             .create(KitsuApi::class.java)
     }
 
-    override suspend fun search(query: String?): List<Anime> = withContext(Dispatchers.IO) {
-        val items = api.anime(query).data ?: throw IOException("Missing data")
+    override suspend fun search(filters: Filters): List<Anime> = withContext(Dispatchers.IO) {
+        val items = api.anime(
+            filters.title.ifBlank { null },
+            filters.format.ifBlank { null },
+            filters.year.ifBlank { null }
+        ).data ?: throw IOException("Missing data")
         items.map { it.toAnime() }
     }
 }
